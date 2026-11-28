@@ -1,6 +1,6 @@
 module github.com/kradalby/gososi
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/creachadair/command v0.2.11
