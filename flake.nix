@@ -1,94 +1,79 @@
 {
   description = "gososi";
 
+  # Placeholders so a plain flake can `inputs.gososi.inputs.go.follows`; the
+  # real inputs are tack pins (.tack/pins.toml), moved by `tack update`.
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    flake-utils.url = "github:numtide/flake-utils";
-    flake-checks.url = "github:kradalby/flake-checks";
-    flake-checks.inputs.nixpkgs.follows = "nixpkgs";
-    flake-checks.inputs.flake-utils.follows = "flake-utils";
+    empty = {
+      url = "file+https://raw.githubusercontent.com/NixOS/nixpkgs/619c39f6eac5d1ed6b8f073a9414baf7034b2356/nixos/tests/empty-file";
+      flake = false;
+    };
+    nixpkgs.follows = "empty";
+    go.follows = "empty";
+    flake-utils.follows = "empty";
   };
 
   outputs =
+    { ... }@args:
+    let
+      inputs = (import ./.tack) {
+        overrides = args.tackOverrides or { };
+        flakeInputs = args;
+      };
+      inherit (inputs) nixpkgs flake-utils kranix;
+      kn = kranix.lib;
+      callApp = pkgs: kn.callGoApp pkgs inputs.go ./package.nix { };
+      common = pkgs: {
+        inherit pkgs;
+        root = ./.;
+        pname = "gososi";
+        vendorHash = "sha256-+5uibNyJRLWlE0hE55NCOZ3zbucrbtr64Emtr8x125Q=";
+        # go.dev's newest Go; nixpkgs lags it.
+        goSource = inputs.go;
+        package = callApp pkgs;
+      };
+    in
     {
-      self,
-      nixpkgs,
-      flake-utils,
-      flake-checks,
-      ...
-    }:
+      overlays.default = final: _prev: {
+        gososi = callApp final;
+      };
+    }
     # eachDefaultSystem still lists x86_64-darwin, which nixpkgs 26.11 dropped:
     # evaluating any output for it throws.
-    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
+    // flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
       system:
       let
-        # Everything Go here rides `go_latest` rather than a pinned `go_1_NN`,
-        # so the repo follows the newest toolchain nixpkgs ships without an
-        # edit every release. Bare `pkgs.go` lags a major behind, so the
-        # attribute has to be named explicitly.
-        goOverlay = _: prev: {
-          # Keep the tooling on the same toolchain as the build. go.mod targets
-          # 1.27 and these three are built against nixpkgs' default 1.26 —
-          # goimports in particular ships wrapped with a `go` on PATH, and when
-          # that `go` is older than the go.mod directive it tries to fetch a
-          # toolchain from inside the network-less check sandbox.
-          # golangci-lint and gopls already track go_latest upstream.
-          gofumpt = prev.gofumpt.override { buildGoModule = prev.buildGoLatestModule; };
-          gotestsum = prev.gotestsum.override { buildGoModule = prev.buildGoLatestModule; };
-          gotools = prev.gotools.override {
-            buildGoModule = prev.buildGoLatestModule;
-            go = prev.go_latest;
-          };
-        };
-        pkgs = import nixpkgs {
-          inherit system;
-          overlays = [ goOverlay ];
-        };
-        fc = flake-checks.lib;
-        common = {
-          inherit pkgs;
-          root = ./.;
-          pname = "gososi";
-          version = "0.0.1";
-          vendorHash = "sha256-+5uibNyJRLWlE0hE55NCOZ3zbucrbtr64Emtr8x125Q=";
-          # flake-checks feeds this to `buildGoModule.override { go = goPkg; }`
-          # — which is exactly what buildGoLatestModule is.
-          goPkg = pkgs.go_latest;
-        };
+        pkgs = nixpkgs.legacyPackages.${system};
+        common' = common pkgs;
+        tools = kn.goDevTools common';
       in
       {
-        packages.default = fc.goBuild common;
+        packages.default = common'.package;
 
-        formatter = fc.formatter common;
+        formatter = kn.formatter common';
 
         checks = {
-          build = fc.goBuild common;
-          # Nested testdata dirs aren't picked up by the pinned flake-checks
-          # source filter (only root ./testdata is); list them so fixtures
-          # reach the test sandbox instead of the tests silently skipping.
-          gotest = fc.goTest (
-            common
-            // {
-              extraSrc = [
-                ./sosi/testdata
-                ./proj/testdata
-              ];
-            }
-          );
-          golangci-lint = fc.goLint common;
-          formatting = fc.goFormat common;
+          build = common'.package;
+          golangci-lint = kn.goLint common';
+          formatting = kn.goFormat common';
         };
 
         devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            go_latest
-            golangci-lint
-            gofumpt
-            gotestsum
-            gopls
-            gotools
-            prek
+          packages = [
+            tools.go
+            tools.golangci-lint
+            tools.gofumpt
+            tools.gopls
+            tools.gotools
+            # Runs whatever `go` is on PATH, so nixpkgs' build is fine.
+            pkgs.gotestsum
+            pkgs.prek
           ];
+          shellHook = ''
+            # Never fetch a toolchain: a go.mod ahead of the pinned Go must be a
+            # loud error, not a silent download from go.dev outside the store.
+            export GOTOOLCHAIN=local
+          '';
         };
       }
     );
