@@ -2,9 +2,11 @@ package geojson
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // Expected values are recomputed at R=6371000 from each source's fixtures
@@ -251,6 +253,18 @@ func TestLineString_LengthHaversine(t *testing.T) {
 			expected: a.DistanceHaversine(b),
 			delta:    0,
 		},
+		{
+			// one segment is a rounding-prone antipodal pair; it must not
+			// poison the sum with NaN
+			name: "through antipodal pair",
+			ls: LineString{
+				{Lon: -13.823734056025415, Lat: 31.409107420872857},
+				{Lon: 166.17626594397458, Lat: -31.409107420872857},
+				{Lon: 166.17626594397458, Lat: -30.409107420872857},
+			},
+			expected: halfCircumference + halfCircumference/180,
+			delta:    1e-6,
+		},
 	}
 
 	for _, tt := range tests {
@@ -265,4 +279,76 @@ func TestLineString_LengthHaversine(t *testing.T) {
 func TestNullLineString_LengthHaversine(t *testing.T) {
 	ls := LineString{{Lon: 10, Lat: 59}, {Lon: 10, Lat: 59.001}}
 	assert.InDelta(t, 111.194927, ls.LengthHaversine(), 1e-4)
+}
+
+// halfCircumference is the largest possible great-circle distance, taken from
+// the definition rather than from DistanceHaversine.
+const halfCircumference = math.Pi * 6371000
+
+// Exactly antipodal pairs where rounding pushed the haversine term a above 1,
+// making sqrt(1-a) and so the distance NaN.
+func TestPoint_DistanceHaversine_Antipodal(t *testing.T) {
+	tests := []struct {
+		name string
+		a, b Point
+	}{
+		{
+			name: "rounding case mid latitude",
+			a:    Point{Lon: -13.823734056025415, Lat: 31.409107420872857},
+			b:    Point{Lon: 166.17626594397458, Lat: -31.409107420872857},
+		},
+		{
+			name: "rounding case high latitude",
+			a:    Point{Lon: 2.5475966509912666, Lat: 64.81654492947635},
+			b:    Point{Lon: -177.45240334900873, Lat: -64.81654492947635},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.InDelta(t, halfCircumference, tt.a.DistanceHaversine(tt.b), 1e-6)
+			assert.InDelta(t, halfCircumference, tt.b.DistanceHaversine(tt.a), 1e-6)
+		})
+	}
+}
+
+// Invariants over random valid points. Antipodal and near-antipodal pairs are
+// generated on purpose: uniform pairs almost never land where a rounds past 1.
+func TestPoint_DistanceHaversine_Properties(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2))
+	randPoint := func() Point {
+		return Point{Lon: r.Float64()*360 - 180, Lat: r.Float64()*180 - 90}
+	}
+	antipode := func(p Point) Point {
+		lon := p.Lon + 180
+		if lon > 180 {
+			lon -= 360
+		}
+
+		return Point{Lon: lon, Lat: -p.Lat}
+	}
+	jitter := func(p Point) Point {
+		return Point{Lon: p.Lon + (r.Float64()-0.5)*1e-9, Lat: p.Lat + (r.Float64()-0.5)*1e-9}
+	}
+
+	for i := range 30_000 {
+		p := randPoint()
+
+		var q Point
+		switch i % 3 {
+		case 0:
+			q = randPoint()
+		case 1:
+			q = antipode(p)
+		case 2:
+			q = jitter(antipode(p))
+		}
+
+		d := p.DistanceHaversine(q)
+		require.False(t, math.IsNaN(d) || math.IsInf(d, 0), "finite: %v -> %v = %v", p, q, d)
+		require.GreaterOrEqual(t, d, 0.0, "non-negative: %v -> %v", p, q)
+		require.LessOrEqual(t, d, halfCircumference, "at most half circumference: %v -> %v", p, q)
+		require.Equal(t, d, q.DistanceHaversine(p), "symmetric: %v -> %v", p, q)
+		require.Zero(t, p.DistanceHaversine(p), "self distance: %v", p)
+	}
 }
