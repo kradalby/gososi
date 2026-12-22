@@ -17,7 +17,8 @@ func (p Point) DistanceHaversine(other Point) float64 {
 
 	sinLat := math.Sin(dLat / 2)
 	sinLon := math.Sin(dLon / 2)
-	a := sinLat*sinLat + math.Cos(lat1)*math.Cos(lat2)*sinLon*sinLon
+	// Rounding can push a just past 1 for antipodal points, making sqrt(1-a) NaN.
+	a := min(max(sinLat*sinLat+math.Cos(lat1)*math.Cos(lat2)*sinLon*sinLon, 0), 1)
 
 	return 2 * earthRadiusM * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 }
